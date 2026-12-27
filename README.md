@@ -1,6 +1,6 @@
 # OMNEX Audio Sorter
 
-An Android 11+ audio library built with Kotlin and Jetpack Compose. It scans audio shared by Android's MediaStore and categorizes likely call recordings, voice recordings, WhatsApp audio and screen-recording audio. It also supports custom categories, search, sorting, multi-select and playback.
+An Android 11+ audio library built with Kotlin and Jetpack Compose. Branded **OMNEX Medo sound**, with developer credit for **محمد عاطف**, it scans audio shared by Android's MediaStore and categorizes likely call recordings, voice recordings, WhatsApp audio and screen-recording audio. It also supports custom categories, search, sorting, multi-select, playback, sharing, and saving a user-selected copy of a recording.
 
 ## Privacy and permissions
 

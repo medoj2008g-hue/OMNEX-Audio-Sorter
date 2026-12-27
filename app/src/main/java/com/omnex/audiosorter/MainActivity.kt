@@ -4,11 +4,13 @@ import android.Manifest
 import android.app.Activity
 import android.content.ContentUris
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -36,10 +38,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -97,6 +102,7 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
@@ -164,6 +170,7 @@ private fun OmnexApp() {
     var permissionDenied by remember { mutableStateOf(false) }
     var showDeleteConfirmation by remember { mutableStateOf(false) }
     var showSortDialog by remember { mutableStateOf(false) }
+    var showDeveloperDialog by remember { mutableStateOf(false) }
     var showAddCategory by remember { mutableStateOf(false) }
     var showAssignCategory by remember { mutableStateOf(false) }
     var categoryDraft by remember { mutableStateOf("") }
@@ -265,7 +272,12 @@ private fun OmnexApp() {
             Surface(modifier = Modifier.fillMaxSize(), color = Night) {
                 Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
                     Spacer(Modifier.height(20.dp))
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { showDeveloperDialog = true }) {
+                            Icon(Icons.Default.MoreVert, strings.moreOptions, tint = Violet)
+                        }
+                        Spacer(Modifier.width(4.dp))
                         val glow = rememberInfiniteTransition(label = "brandGlow")
                             .animateFloat(
                                 initialValue = 0.72f,
@@ -284,7 +296,8 @@ private fun OmnexApp() {
                         }
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
-                            Text("OMNEX", color = Color.White, fontWeight = FontWeight.Black, fontSize = 23.sp)
+                            Text("OMNEX", color = Color.White, fontWeight = FontWeight.Black, fontSize = 22.sp)
+                            Text("Medo sound", color = Cyan, fontWeight = FontWeight.SemiBold, fontSize = 11.sp)
                             Text(strings.subtitle, color = Muted, fontSize = 12.sp)
                         }
                         IconButton(onClick = {
@@ -299,6 +312,7 @@ private fun OmnexApp() {
                         IconButton(onClick = { requestScan() }) {
                             Icon(Icons.Default.Refresh, strings.refresh, tint = Cyan)
                         }
+                    }
                     }
                     Spacer(Modifier.height(18.dp))
                     Card(
@@ -435,6 +449,40 @@ private fun OmnexApp() {
                                     onSelect = {
                                         val id = item.uri.toString()
                                         selected.value = if (id in selected.value) selected.value - id else selected.value + id
+                                    },
+                                    onShare = {
+                                        runCatching {
+                                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                type = context.contentResolver.getType(item.uri) ?: "*/*"
+                                                putExtra(Intent.EXTRA_STREAM, item.uri)
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            context.startActivity(Intent.createChooser(shareIntent, strings.shareRecording))
+                                        }.onFailure {
+                                            notice = strings.shareError
+                                            noticeIsSuccess = false
+                                        }
+                                    },
+                                    onSaveCopy = { destination ->
+                                        scope.launch {
+                                            runCatching {
+                                                withContext(Dispatchers.IO) {
+                                                    context.contentResolver.openInputStream(item.uri).use { input ->
+                                                        val source = checkNotNull(input) { "Unable to open source recording" }
+                                                        context.contentResolver.openOutputStream(destination).use { output ->
+                                                            val target = checkNotNull(output) { "Unable to write selected destination" }
+                                                            source.copyTo(target)
+                                                        }
+                                                    }
+                                                }
+                                            }.onSuccess {
+                                                notice = strings.copySaved
+                                                noticeIsSuccess = true
+                                            }.onFailure {
+                                                notice = strings.copyError
+                                                noticeIsSuccess = false
+                                            }
+                                        }
                                     },
                                     onPlay = {
                                         if (playingUri == item.uri.toString()) {
@@ -613,6 +661,24 @@ private fun OmnexApp() {
                                 color = if (sortField == field) Cyan else Color.White
                             )
                         }
+
+                        if (showDeveloperDialog) {
+                            AlertDialog(
+                                onDismissRequest = { showDeveloperDialog = false },
+                                title = { Text("✨ OMNEX Medo sound") },
+                                text = {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(strings.developerLabel, color = Muted)
+                                        Text("👨‍💻 محمد عاطف", color = Cyan, fontWeight = FontWeight.Bold)
+                                    }
+                                },
+                                confirmButton = {
+                                    TextButton(onClick = { showDeveloperDialog = false }) {
+                                        Text("✅ ${strings.close}", color = Violet)
+                                    }
+                                }
+                            )
+                        }
                     }
                 }
             },
@@ -672,8 +738,16 @@ private fun AudioRow(
     playing: Boolean,
     modifier: Modifier = Modifier,
     onSelect: () -> Unit,
-    onPlay: () -> Unit
+    onPlay: () -> Unit,
+    onShare: () -> Unit,
+    onSaveCopy: (Uri) -> Unit
 ) {
+    val context = LocalContext.current
+    val saveCopyLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument(context.contentResolver.getType(item.uri) ?: "application/octet-stream")
+    ) { destination ->
+        if (destination != null) onSaveCopy(destination)
+    }
     val cardColor by animateColorAsState(
         targetValue = when {
             selected -> Color(0xFF282044)
@@ -705,6 +779,28 @@ private fun AudioRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+            IconButton(onClick = onShare, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Default.Share, strings.shareRecording, tint = Cyan, modifier = Modifier.size(18.dp))
+            }
+            IconButton(
+                onClick = {
+                    val displayName = runCatching {
+                        context.contentResolver.query(
+                            item.uri,
+                            arrayOf(OpenableColumns.DISPLAY_NAME),
+                            null,
+                            null,
+                            null
+                        )?.use { cursor ->
+                            if (cursor.moveToFirst()) cursor.getString(0) else null
+                        }
+                    }.getOrNull() ?: item.name
+                    saveCopyLauncher.launch(displayName)
+                },
+                modifier = Modifier.size(36.dp)
+            ) {
+                Icon(Icons.Default.Download, strings.saveCopy, tint = Violet, modifier = Modifier.size(18.dp))
             }
         }
     }
@@ -827,6 +923,14 @@ private fun EmptyState(emoji: String, text: String, animated: Boolean = false) {
 private data class Strings(val arabic: Boolean) {
     val subtitle get() = if (arabic) "منظّم تسجيلاتك الصوتية" else "Your recordings, organized"
     val language get() = if (arabic) "Switch language" else "تغيير اللغة"
+    val moreOptions get() = if (arabic) "خيارات إضافية" else "More options"
+    val developerLabel get() = if (arabic) "المطوّر" else "Developer"
+    val close get() = if (arabic) "إغلاق" else "Close"
+    val shareRecording get() = if (arabic) "مشاركة التسجيل" else "Share recording"
+    val saveCopy get() = if (arabic) "حفظ نسخة في الجهاز" else "Save a copy"
+    val copySaved get() = if (arabic) "تم حفظ نسخة من التسجيل بنجاح." else "A copy of the recording was saved."
+    val copyError get() = if (arabic) "تعذر حفظ نسخة من التسجيل." else "Could not save a copy of the recording."
+    val shareError get() = if (arabic) "تعذرت مشاركة التسجيل." else "Could not share the recording."
     val sort get() = if (arabic) "تغيير الترتيب" else "Change sorting"
     val refresh get() = if (arabic) "إعادة الفحص" else "Scan again"
     val header get() = if (arabic) "مكتبة الصوت" else "Audio library"
