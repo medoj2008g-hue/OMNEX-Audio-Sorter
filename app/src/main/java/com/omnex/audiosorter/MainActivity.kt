@@ -1,6 +1,7 @@
 package com.omnex.audiosorter
 
 import android.Manifest
+import android.app.Activity
 import android.content.ContentUris
 import android.content.Context
 import android.content.pm.PackageManager
@@ -37,11 +38,8 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -52,6 +50,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -76,10 +75,27 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.scale
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -97,6 +113,15 @@ private enum class BuiltInCategory(val key: String, val emoji: String) {
     WHATSAPP("whatsapp", "💬"),
     SCREEN("screen", "📹"),
     OTHER("other", "🎵")
+}
+
+private enum class SortField(val emoji: String) {
+    SIZE("📦"),
+    DATE("📅"),
+    NAME("🔤"),
+    DURATION("⏱️"),
+    TYPE("🎵"),
+    CATEGORY("📁")
 }
 
 private data class AudioItem(
@@ -132,15 +157,21 @@ private fun OmnexApp() {
     val selected = remember { mutableStateOf(setOf<String>()) }
     var activeCategory by remember { mutableStateOf(BuiltInCategory.ALL.key) }
     var search by remember { mutableStateOf("") }
-    var newestFirst by remember { mutableStateOf(true) }
+    var sortField by remember { mutableStateOf(SortField.DATE) }
+    var ascending by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
+    var searching by remember { mutableStateOf(false) }
     var permissionDenied by remember { mutableStateOf(false) }
     var showDeleteConfirmation by remember { mutableStateOf(false) }
+    var showSortDialog by remember { mutableStateOf(false) }
     var showAddCategory by remember { mutableStateOf(false) }
     var showAssignCategory by remember { mutableStateOf(false) }
     var categoryDraft by remember { mutableStateOf("") }
     var playingUri by remember { mutableStateOf<String?>(null) }
+    var isPlaying by remember { mutableStateOf(false) }
+    var playbackPosition by remember { mutableStateOf(0) }
     var notice by remember { mutableStateOf<String?>(null) }
+    var noticeIsSuccess by remember { mutableStateOf(false) }
     var player by remember { mutableStateOf<MediaPlayer?>(null) }
 
     fun stopPlayer() {
@@ -148,6 +179,8 @@ private fun OmnexApp() {
         player?.release()
         player = null
         playingUri = null
+        isPlaying = false
+        playbackPosition = 0
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -166,12 +199,20 @@ private fun OmnexApp() {
 
     val deleteLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
-    ) {
-        selected.value = emptySet()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            notice = Strings(arabic).deleteSuccess
+            noticeIsSuccess = true
+            selected.value = emptySet()
+        }
         scope.launch {
             loading = true
             files.replaceWith(scanAudio(context, prefs))
             loading = false
+            if (result.resultCode == Activity.RESULT_OK) {
+                delay(3200)
+                notice = null
+            }
         }
     }
 
@@ -189,16 +230,26 @@ private fun OmnexApp() {
 
     LaunchedEffect(Unit) { requestScan() }
     DisposableEffect(Unit) { onDispose { stopPlayer() } }
+    LaunchedEffect(search, activeCategory, files.size) {
+        searching = search.isNotBlank()
+        if (searching) {
+            delay(450)
+            searching = false
+        }
+    }
+    LaunchedEffect(playingUri, isPlaying) {
+        while (playingUri != null && isPlaying) {
+            playbackPosition = player?.runCatching { currentPosition }?.getOrDefault(0) ?: 0
+            delay(250)
+        }
+    }
 
     val layoutDirection = if (arabic) LayoutDirection.Rtl else LayoutDirection.Ltr
     val strings = Strings(arabic)
     val visibleItems = files
         .filter { activeCategory == BuiltInCategory.ALL.key || it.category == activeCategory }
         .filter { it.name.contains(search, ignoreCase = true) }
-        .sortedWith(
-            if (newestFirst) compareByDescending<AudioItem> { it.added }
-            else compareBy { it.name.lowercase(Locale.ROOT) }
-        )
+        .sortedWith(audioComparator(sortField, ascending))
 
     MaterialTheme(
         colorScheme = darkColorScheme(
@@ -215,8 +266,18 @@ private fun OmnexApp() {
                 Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
                     Spacer(Modifier.height(20.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        val glow = rememberInfiniteTransition(label = "brandGlow")
+                            .animateFloat(
+                                initialValue = 0.72f,
+                                targetValue = 1f,
+                                animationSpec = infiniteRepeatable(
+                                    animation = tween(1500, easing = FastOutSlowInEasing),
+                                    repeatMode = RepeatMode.Reverse
+                                ),
+                                label = "brandGlowAlpha"
+                            ).value
                         Box(
-                            Modifier.size(48.dp).background(Violet.copy(alpha = 0.18f), CircleShape),
+                            Modifier.size(48.dp).alpha(glow).background(Violet.copy(alpha = 0.2f), CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(Icons.Default.MusicNote, null, tint = Cyan)
@@ -232,8 +293,8 @@ private fun OmnexApp() {
                         }) {
                             Icon(Icons.Default.Language, strings.language, tint = Cyan)
                         }
-                        IconButton(onClick = { newestFirst = !newestFirst }) {
-                            Icon(Icons.Default.Sort, strings.sort, tint = Violet)
+                        IconButton(onClick = { showSortDialog = true }) {
+                            Text("🔀", fontSize = 21.sp)
                         }
                         IconButton(onClick = { requestScan() }) {
                             Icon(Icons.Default.Refresh, strings.refresh, tint = Cyan)
@@ -250,8 +311,20 @@ private fun OmnexApp() {
                             Spacer(Modifier.height(6.dp))
                             Text(strings.summary(files.size), color = Muted, fontSize = 13.sp)
                             notice?.let {
-                                Spacer(Modifier.height(8.dp))
-                                Text(it, color = Color(0xFFFF9DB0), fontSize = 12.sp)
+                                AnimatedVisibility(
+                                    visible = true,
+                                    enter = fadeIn() + scaleIn(),
+                                    exit = fadeOut() + scaleOut()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                            Text(if (noticeIsSuccess) "🎉✨" else "⚠️", fontSize = 20.sp)
+                                        Spacer(Modifier.width(8.dp))
+                                            Text(it, color = if (noticeIsSuccess) Cyan else Color(0xFFFF9DB0), fontSize = 13.sp)
+                                    }
+                                }
                             }
                             Spacer(Modifier.height(14.dp))
                             OutlinedTextField(
@@ -260,9 +333,16 @@ private fun OmnexApp() {
                                 modifier = Modifier.fillMaxWidth(),
                                 singleLine = true,
                                 placeholder = { Text(strings.search, color = Muted) },
-                                leadingIcon = { Icon(Icons.Default.Search, null, tint = Cyan) },
+                                leadingIcon = { Text("🔎🔍", fontSize = 18.sp) },
                                 shape = RoundedCornerShape(16.dp)
                             )
+                            AnimatedVisibility(
+                                visible = search.isNotBlank(),
+                                enter = fadeIn() + scaleIn(),
+                                exit = fadeOut() + scaleOut()
+                            ) {
+                                SearchStatus(strings, searching, visibleItems.size)
+                            }
                         }
                     }
                     Spacer(Modifier.height(14.dp))
@@ -271,6 +351,33 @@ private fun OmnexApp() {
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    strings.selectedCount(selected.value.size),
+                                    color = if (selected.value.isEmpty()) Muted else Cyan,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    onClick = {
+                                        val visibleIds = visibleItems.map { it.uri.toString() }.toSet()
+                                        selected.value = if (visibleIds.isNotEmpty() && selected.value.containsAll(visibleIds)) {
+                                            selected.value - visibleIds
+                                        } else {
+                                            selected.value + visibleIds
+                                        }
+                                    }
+                                ) {
+                                    Text(
+                                        if (visibleItems.isNotEmpty() &&
+                                            selected.value.containsAll(visibleItems.map { it.uri.toString() }.toSet())
+                                        ) "☑️ ${strings.deselectAll}" else "☑️📂 ${strings.selectAll}",
+                                        color = Cyan
+                                    )
+                                }
+                            }
                             CategoryRail(
                                 strings = strings,
                                 items = files,
@@ -286,13 +393,13 @@ private fun OmnexApp() {
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     ActionButton(
-                                        text = strings.assign,
+                                        text = "🏷️ ${strings.assign}",
                                         icon = Icons.Default.Check,
                                         modifier = Modifier.weight(1f),
                                         onClick = { showAssignCategory = true }
                                     )
                                     ActionButton(
-                                        text = strings.delete,
+                                        text = "🗑️ ${strings.delete}",
                                         icon = Icons.Default.Delete,
                                         modifier = Modifier.weight(1f),
                                         danger = true,
@@ -302,14 +409,15 @@ private fun OmnexApp() {
                             }
                         }
                         if (loading) {
-                            item { EmptyState("⏳", strings.scanning) }
+                            item { EmptyState("🔎✨", strings.scanning, animated = true) }
                         } else if (permissionDenied) {
                             item { EmptyState("🔒", strings.permissionNeeded) }
                         } else if (visibleItems.isEmpty()) {
                             item {
                                 EmptyState(
-                                    "🎧",
-                                    if (search.isNotBlank()) strings.noSearchResults else strings.empty
+                                    if (search.isNotBlank()) "😕📭" else "🎧📭",
+                                    if (search.isNotBlank()) strings.noSearchResults else strings.empty,
+                                    animated = true
                                 )
                             }
                         } else {
@@ -318,19 +426,24 @@ private fun OmnexApp() {
                                     item = item,
                                     strings = strings,
                                     selected = item.uri.toString() in selected.value,
-                                    playing = item.uri.toString() == playingUri,
+                                    playing = item.uri.toString() == playingUri && isPlaying,
+                                    modifier = Modifier.animateItem(
+                                        fadeInSpec = tween(220),
+                                        placementSpec = tween(320),
+                                        fadeOutSpec = tween(160)
+                                    ),
                                     onSelect = {
                                         val id = item.uri.toString()
                                         selected.value = if (id in selected.value) selected.value - id else selected.value + id
                                     },
                                     onPlay = {
                                         if (playingUri == item.uri.toString()) {
-                                            if (player?.isPlaying == true) {
+                                            if (isPlaying) {
                                                 player?.pause()
-                                                playingUri = null
+                                                isPlaying = false
                                             } else {
                                                 player?.start()
-                                                playingUri = item.uri.toString()
+                                                isPlaying = true
                                             }
                                         } else {
                                             stopPlayer()
@@ -342,9 +455,11 @@ private fun OmnexApp() {
                                                 }
                                                 player?.start()
                                                 playingUri = item.uri.toString()
+                                                isPlaying = true
                                             }.onFailure {
                                                 stopPlayer()
                                                 notice = strings.playbackError
+                                                noticeIsSuccess = false
                                             }
                                         }
                                     }
@@ -352,6 +467,32 @@ private fun OmnexApp() {
                             }
                         }
                         item { Spacer(Modifier.height(8.dp)) }
+                    }
+                    AnimatedVisibility(
+                        visible = playingUri != null,
+                        enter = fadeIn() + scaleIn(),
+                        exit = fadeOut() + scaleOut()
+                    ) {
+                        PlaybackPanel(
+                            title = files.firstOrNull { it.uri.toString() == playingUri }?.name.orEmpty(),
+                            isPlaying = isPlaying,
+                            position = playbackPosition,
+                            duration = files.firstOrNull { it.uri.toString() == playingUri }?.duration ?: 0L,
+                            strings = strings,
+                            onToggle = {
+                                val currentPlayer = player
+                                if (currentPlayer != null) {
+                                    if (isPlaying) {
+                                        currentPlayer.pause()
+                                        isPlaying = false
+                                    } else {
+                                        currentPlayer.start()
+                                        isPlaying = true
+                                    }
+                                }
+                            },
+                            onClose = { stopPlayer() }
+                        )
                     }
                 }
             }
@@ -361,8 +502,19 @@ private fun OmnexApp() {
     if (showDeleteConfirmation) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirmation = false },
-            title = { Text(strings.confirmDeleteTitle) },
-            text = { Text(strings.confirmDelete(selected.value.size)) },
+            title = {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                    Text("😢💔", fontSize = 38.sp)
+                    Text(strings.confirmDeleteTitle, color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            text = {
+                Text(
+                    strings.confirmDelete(selected.value.size),
+                    color = Muted,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     showDeleteConfirmation = false
@@ -373,13 +525,13 @@ private fun OmnexApp() {
                             deleteLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
                         }.onFailure {
                             notice = strings.deleteError
-                            selected.value = emptySet()
+                            noticeIsSuccess = false
                         }
                     }
-                }) { Text(strings.continueDelete, color = Color(0xFFFF718D)) }
+                }) { Text("🗑️ ${strings.delete}", color = Color(0xFFFF718D)) }
             },
             dismissButton = {
-                TextButton(onClick = { showDeleteConfirmation = false }) { Text(strings.cancel) }
+                TextButton(onClick = { showDeleteConfirmation = false }) { Text("↩️ ${strings.cancel}") }
             }
         )
     }
@@ -439,6 +591,42 @@ private fun OmnexApp() {
             }
         )
     }
+
+    if (showSortDialog) {
+        AlertDialog(
+            onDismissRequest = { showSortDialog = false },
+            title = { Text("🔀  ${strings.sortTitle}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    SortField.entries.forEach { field ->
+                        TextButton(onClick = {
+                            if (sortField == field) ascending = !ascending
+                            else {
+                                sortField = field
+                                ascending = field != SortField.DATE
+                            }
+                            showSortDialog = false
+                        }) {
+                            Text(
+                                "${field.emoji}  ${strings.sortLabel(field)}" +
+                                    if (sortField == field) "  ${if (ascending) "⬆️" else "⬇️"}" else "",
+                                color = if (sortField == field) Cyan else Color.White
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    ascending = !ascending
+                    showSortDialog = false
+                }) { Text("↕️ ${strings.reverseOrder}", color = Violet) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSortDialog = false }) { Text(strings.cancel) }
+            }
+        )
+    }
 }
 
 @Composable
@@ -482,13 +670,23 @@ private fun AudioRow(
     strings: Strings,
     selected: Boolean,
     playing: Boolean,
+    modifier: Modifier = Modifier,
     onSelect: () -> Unit,
     onPlay: () -> Unit
 ) {
+    val cardColor by animateColorAsState(
+        targetValue = when {
+            selected -> Color(0xFF282044)
+            playing -> Color(0xFF172936)
+            else -> Panel
+        },
+        animationSpec = tween(220),
+        label = "audioRowColor"
+    )
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().animateContentSize(),
         shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = Panel)
+        colors = CardDefaults.cardColors(containerColor = cardColor)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().clickable(onClick = onSelect).padding(horizontal = 10.dp, vertical = 10.dp),
@@ -496,21 +694,87 @@ private fun AudioRow(
         ) {
             Checkbox(checked = selected, onCheckedChange = { onSelect() })
             IconButton(onClick = onPlay) {
-                Icon(
-                    if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
-                    contentDescription = strings.play,
-                    tint = if (playing) Cyan else Violet
-                )
+                Text(if (playing) "⏸️" else "▶️", fontSize = 21.sp)
             }
             Column(Modifier.weight(1f)) {
                 Text(item.name, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
                 Text(
-                    "${strings.category(item.category)}  •  ${formatDuration(item.duration)}  •  ${formatSize(item.size)}",
+                    "${if (playing) "🎶🎵  " else ""}${strings.category(item.category)}  •  ${formatDuration(item.duration)}  •  ${formatSize(item.size)}",
                     color = Muted,
                     fontSize = 11.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchStatus(strings: Strings, searching: Boolean, resultCount: Int) {
+    val transition = rememberInfiniteTransition(label = "searchPulse")
+    val scale by transition.animateFloat(
+        initialValue = 0.96f,
+        targetValue = 1.04f,
+        animationSpec = infiniteRepeatable(tween(850), repeatMode = RepeatMode.Reverse),
+        label = "searchPulseScale"
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 10.dp).animateContentSize(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(if (searching) "🔎🔍" else if (resultCount > 0) "✨🎯" else "😕📭", modifier = Modifier.scale(if (searching) scale else 1f))
+        Spacer(Modifier.width(8.dp))
+        Text(
+            when {
+                searching -> strings.searching
+                resultCount > 0 -> strings.resultsFound(resultCount)
+                else -> strings.noSearchResults
+            },
+            color = if (resultCount > 0 && !searching) Cyan else Muted,
+            fontSize = 12.sp
+        )
+    }
+}
+
+@Composable
+private fun PlaybackPanel(
+    title: String,
+    isPlaying: Boolean,
+    position: Int,
+    duration: Long,
+    strings: Strings,
+    onToggle: () -> Unit,
+    onClose: () -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp).animateContentSize(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF17162D))
+    ) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(if (isPlaying) "🎶🎵" else "🎧", fontSize = 20.sp)
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(strings.nowPlaying, color = Cyan, fontSize = 11.sp)
+                    Text(title, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                TextButton(onClick = onToggle) {
+                    Text(if (isPlaying) "⏸️" else "▶️", fontSize = 21.sp)
+                }
+                TextButton(onClick = onClose) { Text("✖️", fontSize = 16.sp) }
+            }
+            val fraction = if (duration > 0L) (position.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f
+            LinearProgressIndicator(
+                progress = { fraction },
+                modifier = Modifier.fillMaxWidth().height(4.dp),
+                color = Cyan,
+                trackColor = Violet.copy(alpha = 0.25f)
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(formatDuration(position.toLong()), color = Muted, fontSize = 10.sp)
+                Text(formatDuration(duration), color = Muted, fontSize = 10.sp)
             }
         }
     }
@@ -540,12 +804,21 @@ private fun ActionButton(
 }
 
 @Composable
-private fun EmptyState(emoji: String, text: String) {
+private fun EmptyState(emoji: String, text: String, animated: Boolean = false) {
+    val transition = rememberInfiniteTransition(label = "emptyStatePulse")
+    val scale by transition.animateFloat(
+        initialValue = 0.96f,
+        targetValue = 1.04f,
+        animationSpec = infiniteRepeatable(tween(1200), repeatMode = RepeatMode.Reverse),
+        label = "emptyStateScale"
+    )
     Column(
-        Modifier.fillMaxWidth().padding(vertical = 34.dp),
+        Modifier.fillMaxWidth().padding(vertical = 34.dp).animateContentSize(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Text(emoji, fontSize = 36.sp)
+        AnimatedContent(targetState = emoji, label = "emptyEmoji") { currentEmoji ->
+            Text(currentEmoji, fontSize = 36.sp, modifier = Modifier.scale(if (animated) scale else 1f))
+        }
         Spacer(Modifier.height(8.dp))
         Text(text, color = Muted)
     }
@@ -560,12 +833,18 @@ private data class Strings(val arabic: Boolean) {
     val search get() = if (arabic) "ابحث عن تسجيل..." else "Search recordings..."
     val assign get() = if (arabic) "تصنيف" else "Assign"
     val delete get() = if (arabic) "حذف" else "Delete"
-    val scanning get() = if (arabic) "جارٍ فحص التسجيلات..." else "Scanning recordings..."
+    val scanning get() = if (arabic) "OMNEX بيفحص تسجيلاتك... 🔎✨" else "OMNEX is scanning your recordings... 🔎✨"
+    val searching get() = if (arabic) "OMNEX بيدوّر على تسجيلاتك... 🕵️‍♂️" else "OMNEX is searching for your recordings... 🕵️‍♂️"
+    val nowPlaying get() = if (arabic) "يعمل الآن" else "NOW PLAYING"
+    val selectAll get() = if (arabic) "تحديد الكل" else "Select all"
+    val deselectAll get() = if (arabic) "إلغاء تحديد الكل" else "Deselect all"
+    val sortTitle get() = if (arabic) "ترتيب التسجيلات" else "Sort recordings"
+    val reverseOrder get() = if (arabic) "عكس الترتيب" else "Reverse order"
     val permissionNeeded get() = if (arabic) "اسمح بالوصول إلى الصوت لفحص التسجيلات." else "Allow audio access to scan your recordings."
-    val noSearchResults get() = if (arabic) "لا توجد نتائج لهذا البحث." else "No recordings match your search."
-    val empty get() = if (arabic) "لم يتم العثور على تسجيلات صوتية." else "No audio recordings found."
+    val noSearchResults get() = if (arabic) "مش لاقيين تسجيلات مطابقة. جرّب كلمة تانية! 😕📭" else "No recordings match. Try another search! 😕📭"
+    val empty get() = if (arabic) "مكتبتك فاضية دلوقتي. أضف تسجيلات وارجع لنا! 🎧📭" else "Your library is empty for now. Add recordings and come back! 🎧📭"
     val confirmDeleteTitle get() = if (arabic) "تأكيد الحذف" else "Confirm deletion"
-    val continueDelete get() = if (arabic) "متابعة" else "Continue"
+    val deleteSuccess get() = if (arabic) "تم حذف التسجيلات بنجاح!" else "Recordings deleted successfully!"
     val cancel get() = if (arabic) "إلغاء" else "Cancel"
     val newCategory get() = if (arabic) "فئة جديدة" else "New category"
     val categoryName get() = if (arabic) "اسم الفئة" else "Category name"
@@ -577,8 +856,18 @@ private data class Strings(val arabic: Boolean) {
     val playbackError get() = if (arabic) "Audio playback could not be started" else "Audio playback could not be started"
     val deleteError get() = if (arabic) "تعذر بدء طلب الحذف من نظام Android." else "Android could not start the deletion request."
     fun summary(count: Int) = if (arabic) "$count تسجيل صوتي على هذا الجهاز" else "$count recordings on this device"
+    fun selectedCount(count: Int) = if (arabic) "☑️ محدد: $count" else "☑️ Selected: $count"
+    fun resultsFound(count: Int) = if (arabic) "✨🎯 لقينا $count تسجيلات!" else "✨🎯 Found $count recording(s)!"
     fun confirmDelete(count: Int) =
-        if (arabic) "سيتم طلب موافقتك مرة أخرى من نظام Android لحذف $count ملف(ات)." else "Android will ask you to approve deleting $count file(s) in a system dialog."
+        if (arabic) "متأكد إنك عايز تحذف التسجيلات دي؟ 😢💔\nعدد الملفات: $count" else "Are you sure you want to delete these recordings? 😢💔\nSelected: $count"
+    fun sortLabel(field: SortField) = when (field) {
+        SortField.SIZE -> if (arabic) "حجم الملف" else "File size"
+        SortField.DATE -> if (arabic) "التاريخ" else "Date"
+        SortField.NAME -> if (arabic) "الاسم" else "Name"
+        SortField.DURATION -> if (arabic) "المدة" else "Duration"
+        SortField.TYPE -> if (arabic) "نوع الصوت" else "Audio type"
+        SortField.CATEGORY -> if (arabic) "الفئة" else "Category"
+    }
     fun category(key: String) = when (key) {
         BuiltInCategory.ALL.key -> if (arabic) "الكل" else "All"
         BuiltInCategory.CALLS.key -> if (arabic) "المكالمات" else "Calls"
@@ -588,6 +877,18 @@ private data class Strings(val arabic: Boolean) {
         BuiltInCategory.OTHER.key -> if (arabic) "أخرى" else "Other"
         else -> key
     }
+}
+
+private fun audioComparator(field: SortField, ascending: Boolean): Comparator<AudioItem> {
+    val comparator = when (field) {
+        SortField.SIZE -> compareBy<AudioItem> { it.size }
+        SortField.DATE -> compareBy<AudioItem> { it.added }
+        SortField.NAME -> compareBy<AudioItem, String>(String.CASE_INSENSITIVE_ORDER) { it.name }
+        SortField.DURATION -> compareBy<AudioItem> { it.duration }
+        SortField.TYPE -> compareBy<AudioItem, String>(String.CASE_INSENSITIVE_ORDER) { it.name.substringAfterLast('.', "") }
+        SortField.CATEGORY -> compareBy<AudioItem, String>(String.CASE_INSENSITIVE_ORDER) { it.category }
+    }
+    return if (ascending) comparator else comparator.reversed()
 }
 
 private suspend fun scanAudio(context: Context, prefs: android.content.SharedPreferences): List<AudioItem> =

@@ -4,6 +4,13 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val hasOmnexSigningKey = listOf(
+    "OMNEX_SIGNING_STORE_FILE",
+    "OMNEX_SIGNING_STORE_PASSWORD",
+    "OMNEX_SIGNING_KEY_ALIAS",
+    "OMNEX_SIGNING_KEY_PASSWORD"
+).all { !System.getenv(it).isNullOrBlank() }
+
 android {
     namespace = "com.omnex.audiosorter"
     compileSdk = 35
@@ -12,8 +19,27 @@ android {
         applicationId = "com.omnex.audiosorter"
         minSdk = 30
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
+    }
+
+    signingConfigs {
+        if (hasOmnexSigningKey) {
+            create("omnexPermanent") {
+                storeFile = file(checkNotNull(System.getenv("OMNEX_SIGNING_STORE_FILE")))
+                storePassword = checkNotNull(System.getenv("OMNEX_SIGNING_STORE_PASSWORD"))
+                keyAlias = checkNotNull(System.getenv("OMNEX_SIGNING_KEY_ALIAS"))
+                keyPassword = checkNotNull(System.getenv("OMNEX_SIGNING_KEY_PASSWORD"))
+            }
+        }
+    }
+
+    buildTypes {
+        getByName("debug") {
+            if (hasOmnexSigningKey) {
+                signingConfig = signingConfigs.getByName("omnexPermanent")
+            }
+        }
     }
 
     buildFeatures {

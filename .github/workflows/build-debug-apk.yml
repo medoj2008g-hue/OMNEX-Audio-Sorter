@@ -31,7 +31,26 @@ jobs:
         with:
           packages: platform-tools
 
+      - name: Prepare persistent signing key
+        env:
+          OMNEX_KEYSTORE_BASE64: ${{ secrets.OMNEX_KEYSTORE_BASE64 }}
+          OMNEX_KEYSTORE_PASSWORD: ${{ secrets.OMNEX_KEYSTORE_PASSWORD }}
+          OMNEX_KEY_ALIAS: ${{ secrets.OMNEX_KEY_ALIAS }}
+          OMNEX_KEY_PASSWORD: ${{ secrets.OMNEX_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$OMNEX_KEYSTORE_BASE64" || -z "$OMNEX_KEYSTORE_PASSWORD" || -z "$OMNEX_KEY_ALIAS" || -z "$OMNEX_KEY_PASSWORD" ]]; then
+            echo "::error::Configure all four OMNEX signing secrets before building an update APK."
+            exit 1
+          fi
+          printf '%s' "$OMNEX_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/omnex-upload-key.jks"
+
       - name: Build debug APK
+        env:
+          OMNEX_SIGNING_STORE_FILE: ${{ runner.temp }}/omnex-upload-key.jks
+          OMNEX_SIGNING_STORE_PASSWORD: ${{ secrets.OMNEX_KEYSTORE_PASSWORD }}
+          OMNEX_SIGNING_KEY_ALIAS: ${{ secrets.OMNEX_KEY_ALIAS }}
+          OMNEX_SIGNING_KEY_PASSWORD: ${{ secrets.OMNEX_KEY_PASSWORD }}
         run: |
           sdkmanager "platforms;android-35" "build-tools;35.0.0"
           ./gradlew --no-daemon assembleDebug
@@ -39,7 +58,7 @@ jobs:
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: omnex-audio-sorter-debug-apk
+          name: omnex-audio-sorter-update-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14

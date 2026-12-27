@@ -15,11 +15,11 @@ Categories are inferred from available file names and MediaStore paths, which va
 
 1. Open the repository on GitHub and select **Actions**.
 2. Open the latest successful **Build debug APK** workflow run.
-3. Under **Artifacts**, download `omnex-audio-sorter-debug-apk` and unzip it.
+3. Under **Artifacts**, download `omnex-audio-sorter-update-apk` and unzip it.
 4. On your phone, open `app-debug.apk`. If prompted, allow your browser or file manager to install unknown apps, then confirm **Install**.
 5. Launch **OMNEX Audio Sorter** and grant audio access to scan.
 
-The workflow builds `app/build/outputs/apk/debug/app-debug.apk` and uploads it as an Actions artifact for 14 days.
+The workflow builds `app/build/outputs/apk/debug/app-debug.apk` and uploads it as an Actions artifact for 14 days. Before a main-branch push or manual workflow run can produce the update artifact, configure these repository Actions secrets under **Settings → Secrets and variables → Actions**: `OMNEX_KEYSTORE_BASE64` (base64-encoded keystore), `OMNEX_KEYSTORE_PASSWORD`, `OMNEX_KEY_ALIAS`, and `OMNEX_KEY_PASSWORD`. Use the same key for future updates so Android accepts them in place. Never commit or share the keystore or passwords. The first published APK used GitHub's temporary debug key, whose private key cannot be recovered from the APK; uninstall that first build before installing this persistent-key-signed APK. Keep the new key backed up securely for subsequent updates.
 
 ## Build locally
 
