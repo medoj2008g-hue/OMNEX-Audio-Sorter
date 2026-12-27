@@ -43,11 +43,11 @@ jobs:
             echo "::error::Configure all four OMNEX signing secrets before building an update APK."
             exit 1
           fi
-          printf '%s' "$OMNEX_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/omnex-upload-key.jks"
+          printf '%s' "$OMNEX_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/omnex-upload.p12"
 
       - name: Build debug APK
         env:
-          OMNEX_SIGNING_STORE_FILE: ${{ runner.temp }}/omnex-upload-key.jks
+          OMNEX_SIGNING_STORE_FILE: ${{ runner.temp }}/omnex-upload.p12
           OMNEX_SIGNING_STORE_PASSWORD: ${{ secrets.OMNEX_KEYSTORE_PASSWORD }}
           OMNEX_SIGNING_KEY_ALIAS: ${{ secrets.OMNEX_KEY_ALIAS }}
           OMNEX_SIGNING_KEY_PASSWORD: ${{ secrets.OMNEX_KEY_PASSWORD }}
